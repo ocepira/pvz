@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>植物大战僵尸</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #1a1a2e;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+  font-family: 'Microsoft YaHei', sans-serif;
+  overflow: hidden;
+  user-select: none;
+}
+canvas { display: block; cursor: pointer; border-radius: 8px; box-shadow: 0 0 40px rgba(0,0,0,0.5); }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const COLS = 9, ROWS = 5;
+const CELL_W = 100, CELL_H = 100;
+const OFFSET_X = 180, OFFSET_Y = 100;
+const W = COLS * CELL_W + OFFSET_X + 20;
+const H = ROWS * CELL_H + OFFSET_Y + 50;
+canvas.width = W;
+canvas.height = H;
+
+let sun = 150;
+let plants = [];
+let zombies = [];
+let bullets = [];
+let suns = [];
+let particles = [];
+let selectedPlant = null;
+let gameOver = false;
+let gameWin = false;
+let wave = 0;
+let waveTimer = 0;
+let waveDelay = 600;
+let zombieSpawnCd = 0;
+let zombiesInWave = 0;
+let zombiesSpawned = 0;
+let mouseX = 0, mouseY = 0;
+let totalWaves = 8;
+let killedCount = 0;
+
+const PLANT_DATA = {
+  sunflower:  { name: '向日葵', cost: 50,  hp: 100,  color: '#FFD700', cooldown: 120 },
+  peashooter: { name: '豌豆射手', cost: 100, hp: 100,  color: '#4CAF50', cooldown: 90 },
+  snowpea:    { name: '寒冰射手', cost: 175, hp: 100,  color: '#64B5F6', cooldown: 90 },
+  wallnut:    { name: '坚果墙', cost: 50,  hp: 800,  color: '#A0522D', cooldown: 300 },
+  cherrybomb: { name: '樱桃炸弹', cost: 150, hp: 1,    color: '#E53935', cooldown: 600 },
+  potato:     { name: '土豆地雷', cost: 25,  hp: 1,    color: '#8D6E63', cooldown: 400 },
+  repeater:   { name: '双发射手', cost: 200, hp: 100,  color: '#2E7D32', cooldown: 90 },
+};
+let cooldowns = {};
+
+function resetCooldowns() {
+  for (let key of Object.keys(PLANT_DATA)) cooldowns[key] = 0;
+}
+resetCooldowns();
+
+function drawLawn() {
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      let x = OFFSET_X + c * CELL_W, y = OFFSET_Y + r * CELL_H;
+      let green = ((r + c) % 2 === 0) ? '#5D9A3A' : '#4A8C2A';
+      ctx.fillStyle = green;
+      ctx.fillRect(x, y, CELL_W, CELL_H);
+      ctx.strokeStyle = '#3A6B1E';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x, y, CELL_W, CELL_H);
+    }
+  }
+}
+
+function drawUI() {
+  ctx.fillStyle = '#3E2723';
+  ctx.fillRect(0, 0, W, OFFSET_Y);
+  ctx.fillStyle = '#FFD700';
+  ctx.font = 'bold 28px "Microsoft YaHei"';
+  ctx.fillText('☀ ' + Math.floor(sun), 20, 55);
+
+  ctx.fillStyle = '#FFF';
+  ctx.font = '18px "Microsoft YaHei"';
+  ctx.fillText('第 ' + (wave + 1) + '/' + totalWaves + ' 波', 200, 55);
+
+  ctx.fillText('击杀: ' + killedCount, 400, 55);
+
+  let cards = Object.entries(PLANT_DATA);
+  for (let i = 0; i < cards.length; i++) {
+    let [key, data] = cards[i];
+    let cx = 20 + i * 130, cy = OFFSET_Y - 70;
+    let onCd = cooldowns[key] > 0;
+    ctx.fillStyle = onCd ? '#555' : (selectedPlant === key ? '#FFEB3B' : '#795548');
+    ctx.fillRect(cx, cy, 120, 60);
+    ctx.fillStyle = onCd ? '#888' : '#FFF';
+    ctx.font = '13px "Microsoft YaHei"';
+    ctx.fillText(data.name, cx + 8, cy + 22);
+    ctx.font = '11px "Microsoft YaHei"';
+    ctx.fillText('☀' + data.cost, cx + 8, cy + 40);
+    ctx.fillText(key === selectedPlant ? '已选择' : onCd ? 'CD...' : '点击选择', cx + 8, cy + 55);
+  }
+}
+
+function drawPlants() {
+  for (let p of plants) {
+    let x = OFFSET_X + p.col * CELL_W + CELL_W / 2;
+    let y = OFFSET_Y + p.row * CELL_H + CELL_H / 2;
+    ctx.fillStyle = p.data.color;
+    ctx.beginPath();
+    ctx.arc(x, y, 30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // hp bar
+    if (p.hp < p.maxHp) {
+      ctx.fillStyle = '#F00';
+      ctx.fillRect(x - 25, y - 40, 50, 5);
+      ctx.fillStyle = '#0F0';
+      ctx.fillRect(x - 25, y - 40, 50 * p.hp / p.maxHp, 5);
+    }
+
+    // face
+    ctx.fillStyle = '#FFF';
+    ctx.beginPath();
+    ctx.arc(x - 8, y - 8, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x + 8, y - 8, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(x - 6, y - 7, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x + 10, y - 7, 2, 0, Math.PI * 2); ctx.fill();
+
+    // sunflower feature
+    if (p.type === 'sunflower') {
+      ctx.fillStyle = '#FFC107';
+      for (let a = 0; a < 8; a++) {
+        let angle = (a / 8) * Math.PI * 2 + p.animTimer * 0.02;
+        let sx = x + Math.cos(angle) * 30, sy = y + Math.sin(angle) * 30;
+        ctx.beginPath(); ctx.arc(sx, sy, 10, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // peashooter/cherrybomb/etc
+    let label = p.type === 'sunflower' ? '🌻' : p.type === 'peashooter' ? '🔫' :
+      p.type === 'wallnut' ? '🛡' : p.type === 'cherrybomb' ? '💣' :
+      p.type === 'potato' ? '🥔' : p.type === 'repeater' ? '🔫🔫' : '❄';
+    ctx.font = '24px sans-serif';
+    ctx.fillText(label, x - 12, y + 8);
+  }
+}
+
+function drawZombies() {
+  for (let z of zombies) {
+    let x = z.x, y = z.y;
+    ctx.fillStyle = z.slowed ? '#81D4FA' : '#7CB342';
+    ctx.fillRect(x - 15, y - 30, 30, 50);
+    // head
+    ctx.fillStyle = z.slowed ? '#90CAF9' : '#8BC34A';
+    ctx.beginPath(); ctx.arc(x, y - 30, 15, 0, Math.PI * 2); ctx.fill();
+    // eyes
+    ctx.fillStyle = '#F00';
+    ctx.beginPath(); ctx.arc(x - 5, y - 34, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 5, y - 34, 3, 0, Math.PI * 2); ctx.fill();
+    // arms
+    ctx.strokeStyle = '#8BC34A'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x - 12, y - 10); ctx.lineTo(x - 20, y + Math.sin(z.walkTimer * 0.1) * 10); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + 12, y - 10); ctx.lineTo(x + 20, y + Math.sin(z.walkTimer * 0.1 + 1) * 10); ctx.stroke();
+
+    // hp bar
+    ctx.fillStyle = '#F00';
+    ctx.fillRect(x - 15, y - 45, 30, 4);
+    ctx.fillStyle = '#0F0';
+    ctx.fillRect(x - 15, y - 45, 30 * z.hp / z.maxHp, 4);
+  }
+}
+
+function drawBullets() {
+  for (let b of bullets) {
+    ctx.fillStyle = b.slow ? '#64B5F6' : '#388E3C';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawSuns() {
+  for (let s of suns) {
+    ctx.fillStyle = '#FFD700';
+    ctx.beginPath(); ctx.arc(s.x, s.y, 15, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFF176';
+    ctx.beginPath(); ctx.arc(s.x, s.y, 10, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawParticles() {
+  for (let p of particles) {
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = p.life / p.maxLife;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPreview() {
+  if (!selectedPlant || gameOver || gameWin) return;
+  let data = PLANT_DATA[selectedPlant];
+  let col = Math.floor((mouseX - OFFSET_X) / CELL_W);
+  let row = Math.floor((mouseY - OFFSET_Y) / CELL_H);
+  if (col >= 0 && col < COLS && row >= 0 && row < ROWS) {
+    let x = OFFSET_X + col * CELL_W + CELL_W / 2;
+    let y = OFFSET_Y + row * CELL_H + CELL_H / 2;
+    let canPlace = sun >= data.cost && cooldowns[selectedPlant] <= 0 && !getPlantAt(row, col);
+    ctx.strokeStyle = canPlace ? '#0F0' : '#F00';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([6, 3]);
+    ctx.strokeRect(OFFSET_X + col * CELL_W, OFFSET_Y + row * CELL_H, CELL_W, CELL_H);
+    ctx.setLineDash([]);
+    ctx.fillStyle = canPlace ? 'rgba(0,255,0,0.3)' : 'rgba(255,0,0,0.3)';
+    ctx.fillRect(OFFSET_X + col * CELL_W, OFFSET_Y + row * CELL_H, CELL_W, CELL_H);
+  }
+}
+
+function drawGameOver() {
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#E53935';
+    ctx.font = 'bold 48px "Microsoft YaHei"';
+    ctx.fillText('僵尸吃掉了你的脑子！', W / 2 - 280, H / 2);
+  }
+  if (gameWin) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#FFD700';
+    ctx.font = 'bold 48px "Microsoft YaHei"';
+    ctx.fillText('你赢了！所有僵尸被消灭！', W / 2 - 300, H / 2);
+  }
+}
+
+function getPlantAt(row, col) {
+  return plants.find(p => p.row === row && p.col === col);
+}
+
+function spawnSun(row, col) {
+  let x = OFFSET_X + col * CELL_W + CELL_W / 2;
+  let y = OFFSET_Y + row * CELL_H + CELL_H / 2;
+  suns.push({ x, y: y - 20, vy: 1, value: 25 });
+}
+
+function spawnSkySun() {
+  let x = OFFSET_X + Math.random() * COLS * CELL_W;
+  suns.push({ x, y: OFFSET_Y - 20, vy: 1.5, value: 50 });
+}
+
+function spawnZombie() {
+  let row = Math.floor(Math.random() * ROWS);
+  let type = Math.random();
+  let hp, speed, name;
+  if (type < 0.6 || wave < 2) {
+    hp = 200; speed = 0.4; name = '普通僵尸';
+  } else if (type < 0.85) {
+    hp = 400; speed = 0.4; name = '路障僵尸';
+  } else {
+    hp = 800; speed = 0.3; name = '铁桶僵尸';
+  }
+  let y = OFFSET_Y + row * CELL_H + CELL_H / 2;
+  zombies.push({
+    row, x: W + 20 + Math.random() * 100, y,
+    hp, maxHp: hp, speed, name,
+    eating: null, slowed: false, slowTimer: 0,
+    walkTimer: Math.random() * 100,
+    damage: 15, attackCd: 60, attackTimer: 0
+  });
+}
+
+function startWave() {
+  wave++;
+  if (wave > totalWaves) { gameWin = true; return; }
+  zombiesInWave = 5 + wave * 2;
+  zombiesSpawned = 0;
+  zombieSpawnCd = 20;
+  waveTimer = 0;
+}
+
+function spawnParticles(x, y, n, color) {
+  for (let i = 0; i < n; i++) {
+    let angle = Math.random() * Math.PI * 2;
+    let speed = 1 + Math.random() * 3;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      color, size: 2 + Math.random() * 4,
+      life: 20 + Math.random() * 20,
+      maxLife: 40
+    });
+  }
+}
+
+canvas.addEventListener('mousemove', e => {
+  let rect = canvas.getBoundingClientRect();
+  mouseX = e.clientX - rect.left;
+  mouseY = e.clientY - rect.top;
+});
+
+canvas.addEventListener('click', e => {
+  if (gameOver || gameWin) return;
+  let rect = canvas.getBoundingClientRect();
+  let mx = e.clientX - rect.left;
+  let my = e.clientY - rect.top;
+
+  // Check sun collection
+  for (let i = suns.length - 1; i >= 0; i--) {
+    let s = suns[i];
+    if (Math.hypot(mx - s.x, my - s.y) < 20) {
+      sun += s.value;
+      suns.splice(i, 1);
+      return;
+    }
+  }
+
+  // Check plant card click
+  if (my >= OFFSET_Y - 70 && my <= OFFSET_Y - 10) {
+    let cards = Object.entries(PLANT_DATA);
+    for (let i = 0; i < cards.length; i++) {
+      let [key, data] = cards[i];
+      let cx = 20 + i * 130;
+      if (mx >= cx && mx <= cx + 120) {
+        if (selectedPlant === key) {
+          selectedPlant = null;
+        } else if (cooldowns[key] <= 0 && sun >= data.cost) {
+          selectedPlant = key;
+        }
+        return;
+      }
+    }
+  }
+
+  // Place plant
+  if (selectedPlant) {
+    let col = Math.floor((mx - OFFSET_X) / CELL_W);
+    let row = Math.floor((my - OFFSET_Y) / CELL_H);
+    if (col >= 0 && col < COLS && row >= 0 && row < ROWS) {
+      let data = PLANT_DATA[selectedPlant];
+      if (sun >= data.cost && cooldowns[selectedPlant] <= 0 && !getPlantAt(row, col)) {
+        sun -= data.cost;
+        cooldowns[selectedPlant] = data.cooldown;
+        if (selectedPlant === 'cherrybomb') {
+          plants.push({ type: selectedPlant, data, row, col, hp: 1, maxHp: 1, animTimer: 0 });
+          // explode immediately
+          setTimeout(() => explodeCherry(row, col), 300);
+        } else if (selectedPlant === 'potato') {
+          plants.push({ type: selectedPlant, data, row, col, hp: 1, maxHp: 1, animTimer: 0, growTimer: 400 });
+        } else {
+          plants.push({ type: selectedPlant, data, row, col, hp: data.hp, maxHp: data.hp, animTimer: 0, shotTimer: 0, growTimer: 0 });
+        }
+        selectedPlant = null;
+      }
+    }
+  }
+});
+
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  selectedPlant = null;
+});
+
+function explodeCherry(row, col) {
+  let cx = OFFSET_X + col * CELL_W + CELL_W / 2;
+  let cy = OFFSET_Y + row * CELL_H + CELL_H / 2;
+  spawnParticles(cx, cy, 30, '#E53935');
+  // Remove plant
+  plants = plants.filter(p => !(p.type === 'cherrybomb' && p.row === row && p.col === col));
+  // Damage zombies in 3x3 area
+  for (let z of zombies) {
+    let zx = z.x, zy = z.y;
+    if (Math.abs(zx - cx) < CELL_W * 1.5 && Math.abs(zy - cy) < CELL_H * 1.5) {
+      z.hp -= 900;
+    }
+  }
+}
+
+function update() {
+  if (gameOver || gameWin) return;
+
+  // cooldowns
+  for (let key of Object.keys(cooldowns)) {
+    if (cooldowns[key] > 0) cooldowns[key]--;
+  }
+
+  // wave logic
+  if (zombies.length === 0 && zombiesSpawned >= zombiesInWave && wave < totalWaves) {
+    waveTimer++;
+    if (waveTimer > waveDelay) startWave();
+  }
+  if (zombies.length === 0 && wave >= totalWaves && zombiesSpawned >= zombiesInWave) {
+    gameWin = true;
+  }
+
+  // spawn zombies during wave
+  if (zombiesInWave > 0 && zombiesSpawned < zombiesInWave) {
+    zombieSpawnCd--;
+    if (zombieSpawnCd <= 0) {
+      spawnZombie();
+      zombiesSpawned++;
+      zombieSpawnCd = 30 + Math.random() * 80;
+    }
+  }
+
+  // sky sun
+  if (Math.random() < 0.003) spawnSkySun();
+
+  // update suns
+  for (let s of suns) {
+    s.y += s.vy;
+  }
+  suns = suns.filter(s => s.y < H + 20);
+
+  // plants action
+  for (let p of plants) {
+    p.animTimer++;
+    if (p.type === 'sunflower' && p.shotTimer === undefined) p.shotTimer = 0;
+    if (p.type === 'potato' && p.growTimer > 0) {
+      p.growTimer--;
+      continue;
+    }
+
+    if (p.type === 'sunflower') {
+      p.shotTimer++;
+      if (p.shotTimer > 300) {
+        p.shotTimer = 0;
+        spawnSun(p.row, p.col);
+      }
+    }
+    if (p.type === 'peashooter' || p.type === 'snowpea' || p.type === 'repeater') {
+      // check if there's a zombie in this row
+      let hasZombie = zombies.some(z => z.row === p.row && z.x > OFFSET_X + p.col * CELL_W);
+      if (hasZombie) {
+        p.shotTimer++;
+        let fireRate = p.type === 'repeater' ? 35 : 70;
+        if (p.shotTimer > fireRate) {
+          p.shotTimer = 0;
+          let bx = OFFSET_X + p.col * CELL_W + CELL_W;
+          let by = OFFSET_Y + p.row * CELL_H + CELL_H / 2;
+          bullets.push({
+            x: bx, y: by, row: p.row,
+            speed: 4, damage: p.type === 'repeater' ? 20 : 20,
+            slow: p.type === 'snowpea'
+          });
+          if (p.type === 'repeater') {
+            bullets.push({
+              x: bx - 15, y: by, row: p.row,
+              speed: 4, damage: 20, slow: false
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // update bullets
+  for (let b of bullets) {
+    b.x += b.speed;
+  }
+  bullets = bullets.filter(b => b.x < W + 50);
+
+  // bullet vs zombie
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    let b = bullets[i];
+    for (let j = zombies.length - 1; j >= 0; j--) {
+      let z = zombies[j];
+      if (Math.abs(b.y - z.y) < CELL_H / 2 && Math.abs(b.x - z.x) < 18) {
+        z.hp -= b.damage;
+        if (b.slow) { z.slowed = true; z.slowTimer = 180; }
+        spawnParticles(b.x, b.y, 3, b.slow ? '#64B5F6' : '#388E3C');
+        bullets.splice(i, 1);
+        break;
+      }
+    }
+  }
+
+  // update zombies
+  for (let z of zombies) {
+    z.walkTimer++;
+    if (z.slowTimer > 0) z.slowTimer--;
+    if (z.slowTimer <= 0) z.slowed = false;
+
+    // check if eating plant
+    z.eating = null;
+    if (z.row >= 0 && z.row < ROWS) {
+      let col = Math.floor((z.x - OFFSET_X) / CELL_W);
+      if (col >= 0 && col < COLS) {
+        let p = getPlantAt(z.row, col);
+        if (p && p.type !== 'potato' && p.type !== 'cherrybomb') {
+          if (z.x - 20 <= OFFSET_X + col * CELL_W + CELL_W / 2 + 30) {
+            z.eating = p;
+          }
+        }
+        // potato mine trigger
+        if (p && p.type === 'potato' && p.growTimer <= 0) {
+          if (z.x - 20 <= OFFSET_X + col * CELL_W + CELL_W / 2 + 30) {
+            explodeCherry(z.row, col);
+          }
+        }
+      }
+    }
+
+    if (z.eating) {
+      z.attackTimer++;
+      if (z.attackTimer > z.attackCd) {
+        z.attackTimer = 0;
+        z.eating.hp -= z.damage;
+        if (z.eating.hp <= 0) {
+          spawnParticles(OFFSET_X + z.eating.col * CELL_W + CELL_W / 2, OFFSET_Y + z.eating.row * CELL_H + CELL_H / 2, 10, '#8D6E63');
+          plants = plants.filter(p => p !== z.eating);
+          z.eating = null;
+        }
+      }
+    } else {
+      let spd = z.slowed ? z.speed * 0.4 : z.speed;
+      z.x -= spd;
+    }
+  }
+
+  // remove dead zombies
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    if (zombies[i].hp <= 0) {
+      spawnParticles(zombies[i].x, zombies[i].y, 15, '#7CB342');
+      zombies.splice(i, 1);
+      killedCount++;
+    }
+  }
+
+  // remove dead plants
+  plants = plants.filter(p => p.hp > 0 || p.type === 'cherrybomb');
+
+  // zombies reach left edge
+  for (let z of zombies) {
+    if (z.x < OFFSET_X - 10) {
+      gameOver = true;
+    }
+  }
+
+  // update particles
+  for (let p of particles) {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.life--;
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  // start first wave
+  if (wave === 0 && zombies.length === 0 && waveTimer === 0) {
+    waveTimer = 200;
+    if (waveTimer > waveDelay) startWave();
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  drawLawn();
+  drawSuns();
+  drawPlants();
+  drawZombies();
+  drawBullets();
+  drawParticles();
+  drawPreview();
+  drawUI();
+  drawGameOver();
+}
+
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// Initial wave setup
+waveTimer = 100;
+function startFirstWave() {
+  if (zombies.length === 0 && wave === 0) startWave();
+}
+setTimeout(startFirstWave, 2000);
+
+// Start
+gameLoop();
+</script>
+</body>
+</html>
